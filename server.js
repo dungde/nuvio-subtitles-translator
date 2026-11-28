@@ -77,7 +77,7 @@ function toSrtCues(parsed) {
 // --- Manifest ---------------------------------------------------------
 
 function buildManifest(config, baseUrl) {
-  const ready = !!(config.osApiKey && config.llmApiKey && config.llmBaseURL && config.llmModel);
+  const ready = !!(config.llmApiKey && config.llmBaseURL && config.llmModel);
   const shortHash = crypto.createHash('sha1').update(JSON.stringify(config)).digest('hex').slice(0, 8);
   const tgtName = languageName(config.targetLang);
 
@@ -86,7 +86,7 @@ function buildManifest(config, baseUrl) {
     version: '1.0.0',
     name: `Subtitle Translator → ${tgtName}`,
     description:
-      `Fetches subtitles from OpenSubtitles and translates them with an LLM (${config.llmModel || 'not set'}) ` +
+      `Fetches subtitles from OpenSubtitles V3 (with OpenSubtitles.com API fallback) and translates them with an LLM (${config.llmModel || 'not set'}) ` +
       `into ${tgtName}. Configure at ${baseUrl}/configure`,
     logo: 'https://raw.githubusercontent.com/rockbenben/subtitle-translator/main/public/favicon.svg',
     resources: [{ name: 'subtitles', types: ['movie', 'series'], idPrefixes: ['tt'] }],
@@ -99,7 +99,7 @@ function buildManifest(config, baseUrl) {
     // Native Stremio/Nuvio config form, for clients that render it directly
     // instead of (or in addition to) the addon's own /configure page.
     config: [
-      { key: 'osApiKey', type: 'password', title: 'OpenSubtitles API key', required: true },
+      { key: 'osApiKey', type: 'password', title: 'OpenSubtitles.com API key (optional fallback)', required: false },
       { key: 'llmBaseURL', type: 'text', title: 'LLM base URL (OpenAI-compatible)', required: true },
       { key: 'llmApiKey', type: 'password', title: 'LLM API key', required: true },
       { key: 'llmModel', type: 'text', title: 'LLM model name', required: true },
@@ -147,7 +147,7 @@ function configurePage(baseUrl) {
 
 <fieldset>
 <legend>OpenSubtitles</legend>
-<label>API key <span class="hint">(miễn phí tại opensubtitles.com → Settings → Consumers)</span></label>
+<label>API key OpenSubtitles.com <span class="hint">(không bắt buộc — chỉ dùng dự phòng nếu V3 không có phụ đề; tạo tại opensubtitles.com → Settings → Consumers)</span></label>
 <input id="osApiKey" type="text" placeholder="dán API key ở đây">
 <label>Ngôn ngữ phụ đề gốc</label>
 <select id="sourceLang">${langOptions.replace('value="en"', 'value="en" selected')}</select>
@@ -195,8 +195,8 @@ function buildLink() {
     targetLang: document.getElementById('targetLang').value,
     systemPrompt: document.getElementById('systemPrompt').value.trim(),
   };
-  if (!config.osApiKey || !config.llmApiKey || !config.llmBaseURL || !config.llmModel) {
-    alert('Điền đủ OpenSubtitles API key và thông tin LLM trước đã nhé.');
+  if (!config.llmApiKey || !config.llmBaseURL || !config.llmModel) {
+    alert('Điền đầy đủ thông tin LLM trước đã nhé. OpenSubtitles.com API key là tùy chọn.');
     return;
   }
   const segment = toBase64Url(JSON.stringify(config));
