@@ -13,6 +13,7 @@ process.env.PUBLIC_URL = `http://localhost:${PORT}`;
 const originalFetch = global.fetch;
 let v3Calls = 0;
 let llmCalls = 0;
+let failInitialTranslation = true;
 global.fetch = async (url, opts) => {
   const u = String(url);
   if (u.includes('opensubtitles-v3.strem.io')) {
@@ -41,6 +42,7 @@ global.fetch = async (url, opts) => {
       const m = /^(\d+):\s*(.*)$/.exec(l);
       return `${m[1]}: [VI] ${m[2]}`;
     });
+    if (failInitialTranslation) return { ok: false, status: 400, json: async () => ({ error: { message: 'simulated invalid model' } }) };
     return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: translated.join('\n') } }] }) };
   }
   throw new Error('Unexpected fetch to ' + u);
@@ -82,21 +84,30 @@ function get(path) {
   assert.ok(listRes.ms < 200, `subtitle list should be near-instant, took ${listRes.ms}ms`);
   console.log(`Subtitle list responded in ${listRes.ms}ms with no network calls: OK`);
 
-  // 2) Fetching the actual file triggers search + translation (on demand).
+  // 2) Simulate an LLM failure. Source text is returned as a fallback,
+  // but must NOT be written to the persistent cache.
   const fileUrl = new URL(listJson.subtitles[0].url).pathname;
+  const failedRes = await get(fileUrl);
+  assert.strictEqual(failedRes.status, 200);
+  assert.ok(failedRes.body.includes('Hello there.'), 'failed translation should preserve source text');
+  assert.strictEqual(llmCalls, 3, 'failed endpoint is retried before falling back');
+  console.log('Failed translation returns safe source fallback: OK');
+
+  // 3) The next request retries the LLM instead of reading a poisoned cache.
+  failInitialTranslation = false;
   const fileRes = await get(fileUrl);
   assert.strictEqual(fileRes.status, 200);
-  assert.ok(fileRes.body.includes('[VI] Hello there.'), 'file should contain the translated line');
-  assert.strictEqual(v3Calls, 1, 'fetching the file should trigger exactly one OpenSubtitles search');
-  assert.strictEqual(llmCalls, 1, 'fetching the file should trigger exactly one LLM batch call');
-  console.log('First file fetch triggers translation on demand: OK');
+  assert.ok(fileRes.body.includes('[VI] Hello there.'), 'retry should return translated text');
+  assert.strictEqual(v3Calls, 2, 'uncached retry re-fetches source subtitle');
+  assert.strictEqual(llmCalls, 4, 'uncached retry calls the LLM again');
+  console.log('Failed translation is not cached and the next request retries: OK');
 
-  // 3) A second fetch of the same file should be served from cache (no new calls).
+  // 4) A successful translation is cached normally.
   const fileRes2 = await get(fileUrl);
   assert.strictEqual(fileRes2.status, 200);
-  assert.strictEqual(v3Calls, 1, 'second fetch should be served from cache, not re-search');
-  assert.strictEqual(llmCalls, 1, 'second fetch should be served from cache, not re-translate');
-  console.log('Second file fetch served from cache: OK');
+  assert.strictEqual(v3Calls, 2, 'successful result should be served from cache');
+  assert.strictEqual(llmCalls, 4, 'successful result should not be translated again');
+  console.log('Successful translation is cached: OK');
 
   global.fetch = originalFetch;
   console.log('\nLazy-translate end-to-end test passed.');
