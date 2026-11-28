@@ -213,6 +213,12 @@ function populateModels(providerIndex, selectedModel) {
   if (selectedModel && provider.models.includes(selectedModel)) {
     modelSelect.value = selectedModel;
     modelCustom.style.display = 'none';
+  } else if (!selectedModel) {
+    // No specific model requested (e.g. just switched provider): default to
+    // the provider's first listed model instead of silently falling into a
+    // blank "nhập thủ công" field, which was forcing manual entry every time.
+    modelSelect.value = provider.models[0];
+    modelCustom.style.display = 'none';
   } else {
     modelSelect.value = CUSTOM;
     modelCustom.style.display = '';
@@ -227,7 +233,7 @@ function onProviderChange() {
   const isCustomProvider = provider.models.length === 0;
   baseUrlCustom.style.display = isCustomProvider ? '' : 'none';
   if (isCustomProvider) baseUrlCustom.value = '';
-  populateModels(providerIndex, null);
+  populateModels(providerIndex, provider.models[0] || null);
 }
 
 modelSelect && modelSelect.addEventListener('change', () => {
@@ -238,8 +244,7 @@ modelSelect && modelSelect.addEventListener('change', () => {
 populateProviders();
 providerSelect.addEventListener('change', onProviderChange);
 providerSelect.value = PROVIDERS[0].baseURL; // DeepSeek by default
-onProviderChange();
-populateModels(0, 'deepseek-chat');
+onProviderChange(); // populates the model dropdown with DeepSeek's first model selected
 
 function resolvedBaseURL() {
   const opt = providerSelect.selectedOptions[0];
