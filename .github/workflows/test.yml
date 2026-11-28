@@ -22,22 +22,28 @@ jobs:
   opensubtitles-v3-live-probe:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Probe official V3 manifest
         run: |
           curl --fail --silent --show-error https://opensubtitles-v3.strem.io/manifest.json -o manifest.json
-          jq -e '.id == "org.stremio.opensubtitlesv3"' manifest.json
-      - name: Search and download real movie and episode subtitles
+          node -e "const m=require('./manifest.json'); if(m.id!=='org.stremio.opensubtitlesv3') process.exit(1); console.log('Official V3 manifest: OK')"
+      - name: Exercise our V3 client against real movie and episode data
         run: |
-          set -euo pipefail
-          curl --fail --silent --show-error 'https://opensubtitles-v3.strem.io/subtitles/movie/tt0111161.json' -o movie.json
-          curl --fail --silent --show-error 'https://opensubtitles-v3.strem.io/subtitles/series/tt0903747%3A1%3A1.json' -o episode.json
-          for result in movie.json episode.json; do
-            jq -e '(.subtitles | length > 0) and any(.subtitles[]; (.url | type == "string") and (.lang | type == "string"))' "$result"
-            subtitle_url="$(jq -r '[.subtitles[] | select((.lang == "eng" or .lang == "en") and (.url | type == "string"))][0].url // empty' "$result")"
-            if [ -z "$subtitle_url" ]; then
-              subtitle_url="$(jq -r '.subtitles[0].url' "$result")"
-            fi
-            curl --fail --location --silent --show-error "$subtitle_url" -o /tmp/opensubtitles-v3-sample.srt
-            test -s /tmp/opensubtitles-v3-sample.srt
-            echo "$result: subtitle file downloaded ($(wc -c </tmp/opensubtitles-v3-sample.srt) bytes)"
-          done
+          node <<'NODE'
+          const { fetchV3Subtitle } = require('./lib/opensubtitles');
+          (async () => {
+            for (const item of [
+              { type: 'movie', videoId: 'tt0111161' },
+              { type: 'series', videoId: 'tt0903747:1:1' },
+            ]) {
+              const result = await fetchV3Subtitle({ ...item, sourceLang: 'en' });
+              if (!result || !result.text || !result.text.trim()) {
+                throw new Error('No downloadable English subtitle for ' + item.videoId);
+              }
+              console.log(item.type + ': downloaded ' + result.fileName + ' (' + Buffer.byteLength(result.text) + ' bytes)');
+            }
+          })().catch((error) => { console.error(error); process.exit(1); });
+          NODE
