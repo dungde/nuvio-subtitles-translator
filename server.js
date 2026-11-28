@@ -148,7 +148,7 @@ function configurePage(baseUrl) {
 <fieldset>
 <legend>OpenSubtitles</legend>
 <label>API key OpenSubtitles.com <span class="hint">(không bắt buộc — chỉ dùng dự phòng nếu V3 không có phụ đề; tạo tại opensubtitles.com → Settings → Consumers)</span></label>
-<input id="osApiKey" type="text" placeholder="dán API key ở đây">
+<input id="osApiKey" type="text" placeholder="không bắt buộc — chỉ dùng dự phòng">
 <label>Ngôn ngữ phụ đề gốc</label>
 <select id="sourceLang">${langOptions.replace('value="en"', 'value="en" selected')}</select>
 </fieldset>
@@ -217,7 +217,7 @@ function copyUrl() {
 // --- Subtitles handler ---------------------------------------------------
 
 async function handleSubtitles(config, type, videoId, baseUrl) {
-  if (!config.osApiKey || !config.llmApiKey || !config.llmBaseURL || !config.llmModel) {
+  if (!config.llmApiKey || !config.llmBaseURL || !config.llmModel) {
     return { subtitles: [] };
   }
 
