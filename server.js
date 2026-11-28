@@ -28,6 +28,7 @@ const { translateTextsDetailed } = require('./lib/translator');
 const { parseSubtitle, extractCueTexts, stringifySRT } = require('./lib/srt');
 const {
   ensureCacheDir,
+  initializeCacheExpiry,
   cacheKeyFor,
   readCache,
   writeCache,
@@ -36,6 +37,7 @@ const {
 
 const PORT = parseInt(process.env.PORT || '7700', 10);
 ensureCacheDir();
+initializeCacheExpiry();
 
 // Clean expired entries at startup, then once per day. Cache files are removed
 // only after 90 days without access; reading a cache entry refreshes its age.
