@@ -8,7 +8,8 @@
     "node": ">=18.0.0"
   },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node test/smoke.js && node test/opensubtitles-v3.js"
   },
   "license": "MIT",
   "dependencies": {}
