@@ -1,0 +1,15 @@
+{
+  "name": "nuvio-subtitle-translator",
+  "version": "1.0.0",
+  "description": "Stremio/Nuvio-compatible subtitle addon: fetches subtitles from OpenSubtitles and translates them on the fly with an LLM",
+  "main": "server.js",
+  "private": true,
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "license": "MIT",
+  "dependencies": {}
+}

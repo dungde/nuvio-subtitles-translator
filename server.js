@@ -1,0 +1,365 @@
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+// Tiny dependency-free .env loader (only applies vars not already set in
+// the real environment, e.g. by systemd/pm2/docker).
+(function loadDotEnv() {
+  const envPath = path.join(__dirname, '.env');
+  if (!fs.existsSync(envPath)) return;
+  for (const line of fs.readFileSync(envPath, 'utf-8').split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let value = trimmed.slice(eq + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    if (!(key in process.env)) process.env[key] = value;
+  }
+})();
+
+const { resolveConfig, languageName, LANGUAGES } = require('./lib/config');
+const { fetchSourceSubtitle } = require('./lib/opensubtitles');
+const { translateTexts } = require('./lib/translator');
+const { parseSubtitle, extractCueTexts, stringifySRT } = require('./lib/srt');
+const { ensureCacheDir, cacheKeyFor, cachePath, readCache, writeCache } = require('./lib/cache');
+
+const PORT = parseInt(process.env.PORT || '7700', 10);
+ensureCacheDir();
+
+// Avoid translating the same episode twice if two requests race in.
+const inFlight = new Map();
+
+function getBaseUrl(req) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, '');
+  const proto = req.headers['x-forwarded-proto'] || 'http';
+  return `${proto}://${req.headers.host}`;
+}
+
+function sendJSON(res, status, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Cache-Control': 'no-cache',
+  });
+  res.end(body);
+}
+
+function sendText(res, status, text, contentType = 'text/html; charset=utf-8') {
+  res.writeHead(status, { 'Content-Type': contentType, 'Access-Control-Allow-Origin': '*' });
+  res.end(text);
+}
+
+// --- SRT timecode normalization (VTT "." decimal -> SRT "," decimal) ------
+
+function toSrtTime(t) {
+  // VTT allows "MM:SS.mmm" (no hours) or "HH:MM:SS.mmm"; SRT wants "H...:MM:SS,mmm".
+  let s = t.trim().replace('.', ',');
+  const parts = s.split(':');
+  if (parts.length === 2) s = `00:${s}`;
+  return s;
+}
+
+function toSrtCues(parsed) {
+  return parsed.cues.map((c) => ({
+    start: toSrtTime(c.start),
+    end: toSrtTime(c.end),
+    settings: '',
+    lines: c.lines,
+  }));
+}
+
+// --- Manifest ---------------------------------------------------------
+
+function buildManifest(config, baseUrl) {
+  const ready = !!(config.osApiKey && config.llmApiKey && config.llmBaseURL && config.llmModel);
+  const shortHash = crypto.createHash('sha1').update(JSON.stringify(config)).digest('hex').slice(0, 8);
+  const tgtName = languageName(config.targetLang);
+
+  return {
+    id: `com.nuviosubtitletranslator.${shortHash}`,
+    version: '1.0.0',
+    name: `Subtitle Translator → ${tgtName}`,
+    description:
+      `Fetches subtitles from OpenSubtitles and translates them with an LLM (${config.llmModel || 'not set'}) ` +
+      `into ${tgtName}. Configure at ${baseUrl}/configure`,
+    logo: 'https://raw.githubusercontent.com/rockbenben/subtitle-translator/main/public/favicon.svg',
+    resources: [{ name: 'subtitles', types: ['movie', 'series'], idPrefixes: ['tt'] }],
+    types: ['movie', 'series'],
+    catalogs: [],
+    behaviorHints: {
+      configurable: true,
+      configurationRequired: !ready,
+    },
+    // Native Stremio/Nuvio config form, for clients that render it directly
+    // instead of (or in addition to) the addon's own /configure page.
+    config: [
+      { key: 'osApiKey', type: 'password', title: 'OpenSubtitles API key', required: true },
+      { key: 'llmBaseURL', type: 'text', title: 'LLM base URL (OpenAI-compatible)', required: true },
+      { key: 'llmApiKey', type: 'password', title: 'LLM API key', required: true },
+      { key: 'llmModel', type: 'text', title: 'LLM model name', required: true },
+      {
+        key: 'targetLang',
+        type: 'select',
+        title: 'Translate into',
+        options: LANGUAGES.map((l) => l.code),
+        required: true,
+      },
+      { key: 'sourceLang', type: 'text', title: 'Source subtitle language (OpenSubtitles code)', required: false },
+      { key: 'systemPrompt', type: 'text', title: 'Extra style / glossary instructions (optional)', required: false },
+    ],
+  };
+}
+
+// --- HTML configure page -----------------------------------------------
+
+function configurePage(baseUrl) {
+  const langOptions = LANGUAGES.map((l) => `<option value="${l.code}">${l.name}</option>`).join('\n');
+  return `<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Subtitle Translator for Nuvio</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; max-width: 640px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; background:#fafafa; }
+  h1 { font-size: 1.4rem; }
+  label { display:block; margin-top:1rem; font-weight:600; font-size:0.9rem; }
+  input, select, textarea { width:100%; padding:0.5rem; margin-top:0.25rem; box-sizing:border-box; font-size:1rem; border:1px solid #ccc; border-radius:6px; }
+  textarea { min-height:4rem; }
+  button { margin-top:1.5rem; padding:0.7rem 1.2rem; font-size:1rem; border:none; border-radius:8px; background:#2563eb; color:white; cursor:pointer; }
+  .hint { font-size:0.8rem; color:#666; margin-top:0.2rem; }
+  #result { margin-top:1.5rem; padding:1rem; background:#eef2ff; border-radius:8px; display:none; word-break:break-all; }
+  #result code { font-size:0.85rem; }
+  .copybtn { background:#16a34a; margin-left:0; margin-top:0.6rem; }
+  fieldset { border:1px solid #ddd; border-radius:8px; margin-top:1.2rem; }
+  legend { font-weight:700; padding:0 0.4rem; }
+</style>
+</head>
+<body>
+<h1>🎬 Subtitle Translator — Nuvio addon</h1>
+<p>Lấy phụ đề từ OpenSubtitles rồi dịch bằng LLM bạn tự chọn. Điền thông tin bên dưới để lấy link addon cho Nuvio.</p>
+
+<fieldset>
+<legend>OpenSubtitles</legend>
+<label>API key <span class="hint">(miễn phí tại opensubtitles.com → Settings → Consumers)</span></label>
+<input id="osApiKey" type="text" placeholder="dán API key ở đây">
+<label>Ngôn ngữ phụ đề gốc</label>
+<select id="sourceLang">${langOptions.replace('value="en"', 'value="en" selected')}</select>
+</fieldset>
+
+<fieldset>
+<legend>LLM dịch thuật</legend>
+<label>Base URL (OpenAI-compatible)</label>
+<input id="llmBaseURL" type="text" value="https://api.deepseek.com/v1" placeholder="https://api.openai.com/v1">
+<div class="hint">Vd: DeepSeek https://api.deepseek.com/v1 · OpenRouter https://openrouter.ai/api/v1 · OpenAI https://api.openai.com/v1 · Gemini https://generativelanguage.googleapis.com/v1beta/openai · Ollama http://&lt;vps-ip&gt;:11434/v1</div>
+<label>API key</label>
+<input id="llmApiKey" type="text" placeholder="sk-...">
+<label>Tên model</label>
+<input id="llmModel" type="text" value="deepseek-chat">
+<label>Dịch sang ngôn ngữ</label>
+<select id="targetLang">${langOptions.replace('value="vi"', 'value="vi" selected')}</select>
+<label>Ghi chú phong cách / thuật ngữ cho LLM (tuỳ chọn)</label>
+<textarea id="systemPrompt" placeholder="Vd: Giữ nguyên tên riêng: John, Tony Stark. Văn phong thân mật, xưng hô 'tôi - cậu'."></textarea>
+</fieldset>
+
+<button onclick="buildLink()">Tạo link addon</button>
+
+<div id="result">
+  <div><strong>Manifest URL</strong> (dán vào Nuvio → Addons → Add by URL):</div>
+  <code id="manifestUrl"></code>
+  <br>
+  <button class="copybtn" onclick="copyUrl()">📋 Copy link</button>
+</div>
+
+<script>
+const BASE_URL = ${JSON.stringify(baseUrl)};
+
+function toBase64Url(str) {
+  const b64 = btoa(unescape(encodeURIComponent(str)));
+  return b64.replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+}
+
+function buildLink() {
+  const config = {
+    osApiKey: document.getElementById('osApiKey').value.trim(),
+    sourceLang: document.getElementById('sourceLang').value,
+    llmBaseURL: document.getElementById('llmBaseURL').value.trim(),
+    llmApiKey: document.getElementById('llmApiKey').value.trim(),
+    llmModel: document.getElementById('llmModel').value.trim(),
+    targetLang: document.getElementById('targetLang').value,
+    systemPrompt: document.getElementById('systemPrompt').value.trim(),
+  };
+  if (!config.osApiKey || !config.llmApiKey || !config.llmBaseURL || !config.llmModel) {
+    alert('Điền đủ OpenSubtitles API key và thông tin LLM trước đã nhé.');
+    return;
+  }
+  const segment = toBase64Url(JSON.stringify(config));
+  const url = BASE_URL + '/' + segment + '/manifest.json';
+  document.getElementById('manifestUrl').textContent = url;
+  document.getElementById('result').style.display = 'block';
+}
+
+function copyUrl() {
+  const url = document.getElementById('manifestUrl').textContent;
+  navigator.clipboard.writeText(url).then(() => alert('Đã copy! Mở Nuvio → Addons → Add by URL và dán vào.'));
+}
+</script>
+</body>
+</html>`;
+}
+
+// --- Subtitles handler ---------------------------------------------------
+
+async function handleSubtitles(config, type, videoId, baseUrl) {
+  if (!config.osApiKey || !config.llmApiKey || !config.llmBaseURL || !config.llmModel) {
+    return { subtitles: [] };
+  }
+
+  const key = cacheKeyFor({
+    videoId,
+    type,
+    targetLang: config.targetLang,
+    sourceLang: config.sourceLang,
+    model: config.llmModel,
+    systemPrompt: config.systemPrompt,
+    format: 'srt',
+  });
+
+  if (readCache(key) !== null) {
+    return { subtitles: [{ id: `subtrans-${key}`, url: `${baseUrl}/files/${key}`, lang: config.targetLang }] };
+  }
+
+  if (inFlight.has(key)) {
+    await inFlight.get(key);
+    return { subtitles: [{ id: `subtrans-${key}`, url: `${baseUrl}/files/${key}`, lang: config.targetLang }] };
+  }
+
+  const job = (async () => {
+    const source = await fetchSourceSubtitle({
+      apiKey: config.osApiKey,
+      videoId,
+      type,
+      sourceLang: config.sourceLang || 'en',
+    });
+    if (!source) return null;
+
+    const parsed = parseSubtitle(source.text, undefined);
+    // detect format by filename if content sniffing was ambiguous
+    const texts = extractCueTexts(parsed);
+
+    const translated = await translateTexts(texts, {
+      apiKey: config.llmApiKey,
+      baseURL: config.llmBaseURL,
+      model: config.llmModel,
+      targetLang: languageName(config.targetLang),
+      sourceLang: languageName(config.sourceLang || 'en'),
+      systemPrompt: config.systemPrompt,
+      batchSize: config.batchSize,
+      contextLines: config.contextLines,
+      concurrency: config.concurrency,
+    });
+
+    const srtCues = toSrtCues(parsed).map((c, i) => ({ ...c, lines: String(translated[i] ?? '').split('\n') }));
+    const content = stringifySRT(srtCues);
+    writeCache(key, content);
+    return true;
+  })();
+
+  inFlight.set(key, job);
+  try {
+    const ok = await job;
+    if (!ok) return { subtitles: [] };
+    return { subtitles: [{ id: `subtrans-${key}`, url: `${baseUrl}/files/${key}`, lang: config.targetLang }] };
+  } finally {
+    inFlight.delete(key);
+  }
+}
+
+// --- Static file serving for cached subtitles ----------------------------
+
+function serveFile(res, key) {
+  const safe = path.basename(key); // no traversal
+  const p = cachePath(safe);
+  if (!fs.existsSync(p)) {
+    sendText(res, 404, 'Not found');
+    return;
+  }
+  const data = fs.readFileSync(p);
+  res.writeHead(200, {
+    'Content-Type': 'application/x-subrip; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Cache-Control': 'public, max-age=31536000, immutable',
+  });
+  res.end(data);
+}
+
+// --- Router ---------------------------------------------------------------
+
+const server = http.createServer(async (req, res) => {
+  try {
+    const u = new URL(req.url, 'http://placeholder');
+    const parts = u.pathname.split('/').filter(Boolean);
+    const baseUrl = getBaseUrl(req);
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+        'Access-Control-Allow-Headers': '*',
+      });
+      return res.end();
+    }
+
+    if (parts.length === 0) {
+      res.writeHead(302, { Location: '/configure' });
+      return res.end();
+    }
+
+    if (parts[0] === 'configure') {
+      return sendText(res, 200, configurePage(baseUrl));
+    }
+
+    if (parts[0] === 'files' && parts[1]) {
+      return serveFile(res, parts[1]);
+    }
+
+    // manifest.json, either unconfigured (env defaults) or /:config/manifest.json
+    if (parts[0] === 'manifest.json' || (parts[1] === 'manifest.json' && parts.length === 2)) {
+      const segment = parts[0] === 'manifest.json' ? '' : parts[0];
+      const config = resolveConfig(segment);
+      return sendJSON(res, 200, buildManifest(config, baseUrl));
+    }
+
+    // subtitles: /subtitles/:type/:id.json  OR  /:config/subtitles/:type/:id.json
+    let segment = '';
+    let rest = parts;
+    if (parts[0] !== 'subtitles') {
+      segment = parts[0];
+      rest = parts.slice(1);
+    }
+    if (rest[0] === 'subtitles' && rest[1] && rest[2]) {
+      const config = resolveConfig(segment);
+      const type = rest[1];
+      const idFile = decodeURIComponent(rest[2]);
+      const videoId = idFile.replace(/\.json$/, '');
+      const result = await handleSubtitles(config, type, videoId, baseUrl);
+      return sendJSON(res, 200, result);
+    }
+
+    sendText(res, 404, 'Not found');
+  } catch (err) {
+    console.error(err);
+    sendJSON(res, 500, { error: String(err && err.message || err) });
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`Subtitle Translator addon listening on port ${PORT}`);
+  console.log(`Configure page: http://localhost:${PORT}/configure`);
+});

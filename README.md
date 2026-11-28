@@ -1,0 +1,168 @@
+# Nuvio Subtitle Translator Addon
+
+A Stremio/Nuvio-compatible **subtitle addon**: it fetches an existing subtitle
+from OpenSubtitles and translates it on the fly with an LLM you choose (any
+OpenAI-compatible endpoint — DeepSeek, OpenAI, Gemini, OpenRouter, Groq, a
+local Ollama server, etc.), then serves the translated `.srt` back to Nuvio.
+
+Nuvio speaks the standard Stremio addon protocol, so this runs exactly like
+any other Stremio subtitle addon — no special Nuvio-only API involved.
+
+- Zero npm dependencies (Node.js built-ins only: `http`, `fetch`, `fs`).
+- Per-install config (API keys, target language, model) is encoded in the
+  addon's own URL, set up through a small web form at `/configure`.
+- Translated subtitles are cached to disk, keyed by video + language + model
+  (not by API key), so re-watching or a second person on the same VPS never
+  re-pays for the same episode.
+- First play of a given episode/movie takes roughly 15–45 seconds while the
+  file translates (depends on length and the LLM's speed); every play after
+  that is instant from cache.
+
+## 1. Get your API keys
+
+- **OpenSubtitles**: free account at <https://www.opensubtitles.com>, then
+  **Settings → API Consumers** → create one → copy the API key.
+- **An LLM provider** (pick one): e.g. DeepSeek (`https://api.deepseek.com/v1`,
+  cheapest for whole-season batches), OpenAI (`https://api.openai.com/v1`),
+  OpenRouter (`https://openrouter.ai/api/v1`), or Google's OpenAI-compatible
+  Gemini endpoint (`https://generativelanguage.googleapis.com/v1beta/openai`).
+  Any "OpenAI-compatible chat completions" endpoint + API key + model name
+  works — that's all the addon needs.
+
+## 2. Deploy to your Oracle Cloud VPS
+
+Tested shape: Oracle Cloud "Always Free" Ampere A1 or E2 instance, Ubuntu
+22.04/24.04.
+
+### a) Get the code onto the VPS
+
+```bash
+ssh ubuntu@<your-vps-ip>
+
+# Node.js 18+ (Ubuntu's default apt Node is often too old — use NodeSource):
+curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+sudo apt-get install -y nodejs
+
+# Copy the addon folder here (scp from your machine, or git clone your own
+# fork/repo if you pushed this there), then:
+cd nuvio-subtitle-translator
+node -v   # should print v18 or higher, no npm install needed
+```
+
+### b) Run it with pm2 (keeps it alive across reboots/crashes)
+
+```bash
+sudo npm install -g pm2   # pm2 itself is the one thing worth installing globally
+PORT=7700 pm2 start server.js --name subtitle-translator
+pm2 save
+pm2 startup   # follow the one printed command to enable on-boot start
+```
+
+### c) Put it behind HTTPS with Caddy (one command, automatic cert)
+
+Nuvio/Stremio addon URLs work over plain HTTP on a local network, but for a
+link you can use from your phone away from home — and because some clients
+refuse non-HTTPS addon URLs — put a real domain + HTTPS in front of it.
+
+```bash
+sudo apt-get install -y caddy   # https://caddyserver.com/docs/install
+```
+
+Point a domain (or a free subdomain, e.g. from Cloudflare/DuckDNS) at your
+VPS's public IP, then edit `/etc/caddy/Caddyfile`:
+
+```
+subs.yourdomain.com {
+    reverse_proxy localhost:7700
+}
+```
+
+```bash
+sudo systemctl reload caddy
+```
+
+Caddy gets and renews the TLS certificate automatically. Your addon is now
+at `https://subs.yourdomain.com`.
+
+Then set this once so the addon always generates URLs with your real domain
+instead of guessing from headers:
+
+```bash
+cd nuvio-subtitle-translator
+echo "PUBLIC_URL=https://subs.yourdomain.com" >> .env
+pm2 restart subtitle-translator
+```
+
+### d) Open the firewall — **two places** on Oracle Cloud
+
+Oracle Cloud blocks ports at both the cloud network level and inside the
+instance; you need to open 443/80 (or 7700 if skipping Caddy) in both:
+
+1. **OCI Console**: your instance → Subnet → Security List (or the
+   instance's attached Network Security Group) → Add Ingress Rule → source
+   `0.0.0.0/0`, destination ports `80,443` (TCP).
+2. **On the VPS itself** (Ubuntu's `iptables`/`netfilter-persistent`, which
+   Oracle's images pre-configure to drop everything by default):
+   ```bash
+   sudo iptables -I INPUT -p tcp --dport 80 -j ACCEPT
+   sudo iptables -I INPUT -p tcp --dport 443 -j ACCEPT
+   sudo netfilter-persistent save
+   ```
+
+## 3. Configure and install into Nuvio
+
+1. Open `https://subs.yourdomain.com/configure` in a browser.
+2. Paste your OpenSubtitles API key, pick your LLM provider's base URL, paste
+   its API key, type the model name, and choose the target language.
+3. Tap **Tạo link addon** → copy the manifest URL it shows you.
+4. In Nuvio: **Settings → Addons/Store → Add by URL** (or "manual manifest
+   URL installation" in the Nuvio Store) → paste the link.
+5. Play anything with English subtitles available on OpenSubtitles — the
+   translated subtitle track should appear in the subtitle picker.
+
+If you want more than one person using the same VPS with their own keys or
+target language, each person just runs through `/configure` again and
+installs their own manifest URL — they share the on-disk cache whenever
+their language/model match, but never see each other's keys.
+
+## 4. Operating notes
+
+- **Logs**: `pm2 logs subtitle-translator`.
+- **Cache location**: `./cache/` next to `server.js` (override with
+  `CACHE_DIR` in `.env`). Safe to delete anytime — it just gets rebuilt.
+- **Supported formats**: SRT and WebVTT sources (most OpenSubtitles results
+  are SRT). Output is always re-emitted as `.srt`. ASS/SSA source files are
+  not parsed in this version — see "Possible extensions" below.
+- **Series episodes**: Nuvio/Stremio pass the id as `tt<imdbId>:<season>:<episode>`;
+  this is handled automatically.
+- **No subtitle found**: the addon returns an empty subtitle list rather
+  than erroring — Nuvio just shows no track from this addon for that title.
+- **Rate limits**: OpenSubtitles free accounts have a daily download quota;
+  your LLM provider has its own token/requests-per-minute limits. If
+  translation fails outright, that title's lines fall back to the original
+  (untranslated) text rather than breaking the file (a "soft fail" per
+  line/batch, mirroring how the original subtitle-translator project
+  handles unreliable responses).
+
+## 5. Possible extensions (not built here)
+
+- ASS/SSA parsing (for anime fansub-style files).
+- A "passthrough" mode that translates subtitles coming from another
+  already-installed Nuvio subtitle addon instead of always hitting
+  OpenSubtitles directly.
+- Background pre-translation (kick off translation as soon as an episode is
+  added to a watchlist, instead of on first play).
+
+## Project layout
+
+```
+server.js              HTTP server + Stremio/Nuvio addon routes
+lib/config.js           per-install config encode/decode + language list
+lib/opensubtitles.js     OpenSubtitles REST v1 client (search + download)
+lib/translator.js        batched LLM translation with context + soft-fail
+lib/srt.js               SRT/VTT parsing, cue-text extraction, re-serialization
+lib/cache.js             disk cache for translated subtitles
+test/smoke.js            offline tests for the parser + translator (no network)
+```
+
+Run the offline tests any time after editing: `node test/smoke.js`.
