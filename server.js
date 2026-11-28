@@ -24,7 +24,7 @@ const crypto = require('crypto');
 
 const { resolveConfig, languageName, LANGUAGES, PROVIDERS } = require('./lib/config');
 const { fetchSourceSubtitle } = require('./lib/opensubtitles');
-const { translateTexts } = require('./lib/translator');
+const { translateTextsDetailed } = require('./lib/translator');
 const { parseSubtitle, extractCueTexts, stringifySRT } = require('./lib/srt');
 const { ensureCacheDir, cacheKeyFor, readCache, writeCache } = require('./lib/cache');
 
@@ -314,6 +314,7 @@ function handleSubtitles(config, type, videoId, baseUrl, segment) {
     targetLang: config.targetLang,
     sourceLang: config.sourceLang,
     model: config.llmModel,
+    baseURL: config.llmBaseURL,
     systemPrompt: config.systemPrompt,
     format: 'srt',
   });
@@ -358,7 +359,7 @@ async function ensureTranslated(config, videoId, type) {
     const parsed = parseSubtitle(source.text, undefined);
     const texts = extractCueTexts(parsed);
 
-    const translated = await translateTexts(texts, {
+    const translation = await translateTextsDetailed(texts, {
       apiKey: config.llmApiKey,
       baseURL: config.llmBaseURL,
       model: config.llmModel,
@@ -370,9 +371,16 @@ async function ensureTranslated(config, videoId, type) {
       concurrency: config.concurrency,
     });
 
-    const srtCues = toSrtCues(parsed).map((c, i) => ({ ...c, lines: String(translated[i] ?? '').split('\n') }));
+    const srtCues = toSrtCues(parsed).map((c, i) => ({ ...c, lines: String(translation.texts[i] ?? '').split('\n') }));
     const content = stringifySRT(srtCues);
-    writeCache(key, content);
+
+    if (translation.failedBatches === 0) {
+      writeCache(key, content);
+      console.log(`Translation OK: ${videoId} | ${config.llmModel} | ${translation.successfulBatches}/${translation.totalBatches} batches | cached`);
+    } else {
+      const details = translation.errors.slice(0, 3).join(' | ');
+      console.warn(`Translation incomplete: ${videoId} | ${config.llmModel} | ${translation.successfulBatches}/${translation.totalBatches} batches succeeded | NOT cached${details ? ` | ${details}` : ''}`);
+    }
     return content;
   })();
 
