@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node server.js",
-    "test": "node test/smoke.js && node test/opensubtitles-v3.js && node test/lazy-translate.js"
+    "test": "node test/smoke.js && node test/opensubtitles-v3.js && node test/lazy-translate.js && node test/configure-route.js"
   },
   "license": "MIT",
   "dependencies": {}
