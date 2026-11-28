@@ -22,7 +22,7 @@ const crypto = require('crypto');
   }
 })();
 
-const { resolveConfig, languageName, LANGUAGES } = require('./lib/config');
+const { resolveConfig, languageName, LANGUAGES, PROVIDERS } = require('./lib/config');
 const { fetchSourceSubtitle } = require('./lib/opensubtitles');
 const { translateTexts } = require('./lib/translator');
 const { parseSubtitle, extractCueTexts, stringifySRT } = require('./lib/srt');
@@ -155,13 +155,15 @@ function configurePage(baseUrl) {
 
 <fieldset>
 <legend>LLM dịch thuật</legend>
-<label>Base URL (OpenAI-compatible)</label>
-<input id="llmBaseURL" type="text" value="https://api.deepseek.com/v1" placeholder="https://api.openai.com/v1">
-<div class="hint">Vd: DeepSeek https://api.deepseek.com/v1 · OpenRouter https://openrouter.ai/api/v1 · OpenAI https://api.openai.com/v1 · Gemini https://generativelanguage.googleapis.com/v1beta/openai · Ollama http://&lt;vps-ip&gt;:11434/v1</div>
+<label>Nhà cung cấp (Base URL, OpenAI-compatible)</label>
+<select id="llmProvider"></select>
+<input id="llmBaseURLCustom" type="text" style="display:none" placeholder="https://your-endpoint.example.com/v1">
+<div class="hint">Không thấy nhà cung cấp của bạn? Chọn "Khác (nhập thủ công)" ở cuối danh sách và tự nhập URL.</div>
 <label>API key</label>
 <input id="llmApiKey" type="text" placeholder="sk-...">
-<label>Tên model</label>
-<input id="llmModel" type="text" value="deepseek-chat">
+<label>Model</label>
+<select id="llmModelSelect"></select>
+<input id="llmModelCustom" type="text" style="display:none" placeholder="Nhập tên model">
 <label>Dịch sang ngôn ngữ</label>
 <select id="targetLang">${langOptions.replace('value="vi"', 'value="vi" selected')}</select>
 <label>Ghi chú phong cách / thuật ngữ cho LLM (tuỳ chọn)</label>
@@ -179,6 +181,79 @@ function configurePage(baseUrl) {
 
 <script>
 const BASE_URL = ${JSON.stringify(baseUrl)};
+const PROVIDERS = ${JSON.stringify(PROVIDERS)};
+const CUSTOM = '__custom__';
+
+const providerSelect = document.getElementById('llmProvider');
+const baseUrlCustom = document.getElementById('llmBaseURLCustom');
+const modelSelect = document.getElementById('llmModelSelect');
+const modelCustom = document.getElementById('llmModelCustom');
+
+function populateProviders() {
+  providerSelect.innerHTML = PROVIDERS.map((p, i) => {
+    const value = p.models.length === 0 ? CUSTOM : p.baseURL;
+    return '<option value="' + value.replace(/"/g, '&quot;') + '" data-index="' + i + '">' + p.name + '</option>';
+  }).join('');
+}
+
+function populateModels(providerIndex, selectedModel) {
+  const provider = PROVIDERS[providerIndex];
+  const isCustomProvider = provider.models.length === 0;
+  if (isCustomProvider) {
+    modelSelect.style.display = 'none';
+    modelCustom.style.display = '';
+    modelCustom.value = selectedModel || '';
+    return;
+  }
+  modelSelect.style.display = '';
+  const options = provider.models
+    .map((m) => '<option value="' + m + '">' + m + '</option>')
+    .concat(['<option value="' + CUSTOM + '">Khác (nhập thủ công)</option>']);
+  modelSelect.innerHTML = options.join('');
+  if (selectedModel && provider.models.includes(selectedModel)) {
+    modelSelect.value = selectedModel;
+    modelCustom.style.display = 'none';
+  } else {
+    modelSelect.value = CUSTOM;
+    modelCustom.style.display = '';
+    modelCustom.value = selectedModel || '';
+  }
+}
+
+function onProviderChange() {
+  const opt = providerSelect.selectedOptions[0];
+  const providerIndex = parseInt(opt.dataset.index, 10);
+  const provider = PROVIDERS[providerIndex];
+  const isCustomProvider = provider.models.length === 0;
+  baseUrlCustom.style.display = isCustomProvider ? '' : 'none';
+  if (isCustomProvider) baseUrlCustom.value = '';
+  populateModels(providerIndex, null);
+}
+
+modelSelect && modelSelect.addEventListener('change', () => {
+  modelCustom.style.display = modelSelect.value === CUSTOM ? '' : 'none';
+  if (modelSelect.value !== CUSTOM) modelCustom.value = '';
+});
+
+populateProviders();
+providerSelect.addEventListener('change', onProviderChange);
+providerSelect.value = PROVIDERS[0].baseURL; // DeepSeek by default
+onProviderChange();
+populateModels(0, 'deepseek-chat');
+
+function resolvedBaseURL() {
+  const opt = providerSelect.selectedOptions[0];
+  const providerIndex = parseInt(opt.dataset.index, 10);
+  const provider = PROVIDERS[providerIndex];
+  return provider.models.length === 0 ? baseUrlCustom.value.trim() : provider.baseURL;
+}
+
+function resolvedModel() {
+  if (modelSelect.style.display === 'none' || modelSelect.value === CUSTOM) {
+    return modelCustom.value.trim();
+  }
+  return modelSelect.value;
+}
 
 function toBase64Url(str) {
   const b64 = btoa(unescape(encodeURIComponent(str)));
@@ -189,14 +264,14 @@ function buildLink() {
   const config = {
     osApiKey: document.getElementById('osApiKey').value.trim(),
     sourceLang: document.getElementById('sourceLang').value,
-    llmBaseURL: document.getElementById('llmBaseURL').value.trim(),
+    llmBaseURL: resolvedBaseURL(),
     llmApiKey: document.getElementById('llmApiKey').value.trim(),
-    llmModel: document.getElementById('llmModel').value.trim(),
+    llmModel: resolvedModel(),
     targetLang: document.getElementById('targetLang').value,
     systemPrompt: document.getElementById('systemPrompt').value.trim(),
   };
   if (!config.llmApiKey || !config.llmBaseURL || !config.llmModel) {
-    alert('Điền đầy đủ thông tin LLM trước đã nhé. OpenSubtitles.com API key là tùy chọn.');
+    alert('Điền đầy đủ thông tin LLM trước đã nhé (Base URL, API key, Model). OpenSubtitles.com API key là tùy chọn.');
     return;
   }
   const segment = toBase64Url(JSON.stringify(config));
