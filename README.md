@@ -20,8 +20,10 @@ any other Stremio subtitle addon — no special Nuvio-only API involved.
 
 ## 1. Get your API keys
 
-- **OpenSubtitles**: free account at <https://www.opensubtitles.com>, then
-  **Settings → API Consumers** → create one → copy the API key.
+- **OpenSubtitles.com API key (optional fallback)**: only needed if you want
+  the addon to fall back to the OpenSubtitles.com REST API when V3 has no
+  matching subtitle or is unavailable. Create one at <https://www.opensubtitles.com>
+  → **Settings → API Consumers**.
 - **An LLM provider** (pick one): e.g. DeepSeek (`https://api.deepseek.com/v1`,
   cheapest for whole-season batches), OpenAI (`https://api.openai.com/v1`),
   OpenRouter (`https://openrouter.ai/api/v1`), or Google's OpenAI-compatible
@@ -112,8 +114,9 @@ instance; you need to open 443/80 (or 7700 if skipping Caddy) in both:
 ## 3. Configure and install into Nuvio
 
 1. Open `https://subs.yourdomain.com/configure` in a browser.
-2. Paste your OpenSubtitles API key, pick your LLM provider's base URL, paste
-   its API key, type the model name, and choose the target language.
+2. Optionally paste an OpenSubtitles.com API key for fallback. Then pick your
+   LLM provider's base URL, paste its API key, type the model name, and choose
+   the target language.
 3. Tap **Tạo link addon** → copy the manifest URL it shows you.
 4. In Nuvio: **Settings → Addons/Store → Add by URL** (or "manual manifest
    URL installation" in the Nuvio Store) → paste the link.
@@ -158,14 +161,14 @@ their language/model match, but never see each other's keys.
 ```
 server.js              HTTP server + Stremio/Nuvio addon routes
 lib/config.js           per-install config encode/decode + language list
-lib/opensubtitles.js     OpenSubtitles REST v1 client (search + download)
+lib/opensubtitles.js     OpenSubtitles V3 first, REST v1 fallback
 lib/translator.js        batched LLM translation with context + soft-fail
 lib/srt.js               SRT/VTT parsing, cue-text extraction, re-serialization
 lib/cache.js             disk cache for translated subtitles
-test/smoke.js            offline tests for the parser + translator (no network)
+test/smoke.js            offline tests for the parser + translator (no network)\ntest/opensubtitles-v3.js  offline tests for V3 preference + API fallback
 ```
 
-Run the offline tests any time after editing: `node test/smoke.js`.
+Run all offline tests after editing: `npm test`.
 
 
 ## Subtitle source order
