@@ -166,3 +166,16 @@ test/smoke.js            offline tests for the parser + translator (no network)
 ```
 
 Run the offline tests any time after editing: `node test/smoke.js`.
+
+
+## Subtitle source order
+
+The addon queries the OpenSubtitles V3 Stremio mirror first using the IMDb ID
+(and season/episode for series). It normalizes common ISO-639-2 language codes
+before filtering results. If V3 has no matching subtitle or the mirror request
+fails, the addon falls back to the OpenSubtitles.com API when an API key has
+been configured.
+
+The OpenSubtitles.com API key is optional when V3 provides a matching subtitle.
+The translation LLM settings remain required. The V3 mirror is an
+unofficial/third-party endpoint and may be unavailable or change independently.
