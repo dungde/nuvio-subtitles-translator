@@ -3,6 +3,7 @@ name: Test
 on:
   push:
     branches:
+      - main
       - feature/opensubtitles-v3-fallback
   pull_request:
     branches:
@@ -17,3 +18,17 @@ jobs:
         with:
           node-version: 22
       - run: npm test
+
+  opensubtitles-v3-live-probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe official V3 manifest
+        run: |
+          curl --fail --silent --show-error https://opensubtitles-v3.strem.io/manifest.json -o manifest.json
+          jq -e '.id == "org.stremio.opensubtitlesv3"' manifest.json
+      - name: Probe real movie and episode subtitle endpoints
+        run: |
+          curl --fail --silent --show-error 'https://opensubtitles-v3.strem.io/subtitles/movie/tt0111161.json' -o movie.json
+          jq -e 'type == "object" and has("subtitles") and (.subtitles | type == "array")' movie.json
+          curl --fail --silent --show-error 'https://opensubtitles-v3.strem.io/subtitles/series/tt0903747%3A1%3A1.json' -o episode.json
+          jq -e 'type == "object" and has("subtitles") and (.subtitles | type == "array")' episode.json
