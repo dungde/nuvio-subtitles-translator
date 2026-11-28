@@ -26,7 +26,7 @@ const { resolveConfig, languageName, LANGUAGES, PROVIDERS } = require('./lib/con
 const { fetchSourceSubtitle } = require('./lib/opensubtitles');
 const { translateTexts } = require('./lib/translator');
 const { parseSubtitle, extractCueTexts, stringifySRT } = require('./lib/srt');
-const { ensureCacheDir, cacheKeyFor, cachePath, readCache, writeCache } = require('./lib/cache');
+const { ensureCacheDir, cacheKeyFor, readCache, writeCache } = require('./lib/cache');
 
 const PORT = parseInt(process.env.PORT || '7700', 10);
 ensureCacheDir();
@@ -290,12 +290,47 @@ function copyUrl() {
 }
 
 // --- Subtitles handler ---------------------------------------------------
+//
+// IMPORTANT: this responds immediately, with no network calls at all. Nuvio
+// (like Stremio) fetches the subtitle *list* for every title as soon as it's
+// opened, on a tight budget, and silently drops addons that are slow to
+// answer — that's why the addon could translate fine but never show up in
+// the picker. The actual translation work (search OpenSubtitles, call the
+// LLM) is deferred to the moment the user picks this subtitle track and the
+// player requests the .srt file itself — see ensureTranslated()/serveFile().
 
-async function handleSubtitles(config, type, videoId, baseUrl) {
+function fileUrlFor(baseUrl, segment, type, videoId) {
+  const seg = segment || '_'; // '_' is a placeholder meaning "no config segment"
+  return `${baseUrl}/files/${seg}/${type}/${encodeURIComponent(videoId)}.srt`;
+}
+
+function handleSubtitles(config, type, videoId, baseUrl, segment) {
   if (!config.llmApiKey || !config.llmBaseURL || !config.llmModel) {
     return { subtitles: [] };
   }
+  const key = cacheKeyFor({
+    videoId,
+    type,
+    targetLang: config.targetLang,
+    sourceLang: config.sourceLang,
+    model: config.llmModel,
+    systemPrompt: config.systemPrompt,
+    format: 'srt',
+  });
+  return {
+    subtitles: [
+      {
+        id: `subtrans-${key}`,
+        url: fileUrlFor(baseUrl, segment, type, videoId),
+        lang: config.targetLang,
+      },
+    ],
+  };
+}
 
+// --- Translate-on-demand + static file serving ---------------------------
+
+async function ensureTranslated(config, videoId, type) {
   const key = cacheKeyFor({
     videoId,
     type,
@@ -306,14 +341,10 @@ async function handleSubtitles(config, type, videoId, baseUrl) {
     format: 'srt',
   });
 
-  if (readCache(key) !== null) {
-    return { subtitles: [{ id: `subtrans-${key}`, url: `${baseUrl}/files/${key}`, lang: config.targetLang }] };
-  }
+  const cached = readCache(key);
+  if (cached !== null) return cached;
 
-  if (inFlight.has(key)) {
-    await inFlight.get(key);
-    return { subtitles: [{ id: `subtrans-${key}`, url: `${baseUrl}/files/${key}`, lang: config.targetLang }] };
-  }
+  if (inFlight.has(key)) return inFlight.get(key);
 
   const job = (async () => {
     const source = await fetchSourceSubtitle({
@@ -325,7 +356,6 @@ async function handleSubtitles(config, type, videoId, baseUrl) {
     if (!source) return null;
 
     const parsed = parseSubtitle(source.text, undefined);
-    // detect format by filename if content sniffing was ambiguous
     const texts = extractCueTexts(parsed);
 
     const translated = await translateTexts(texts, {
@@ -343,35 +373,34 @@ async function handleSubtitles(config, type, videoId, baseUrl) {
     const srtCues = toSrtCues(parsed).map((c, i) => ({ ...c, lines: String(translated[i] ?? '').split('\n') }));
     const content = stringifySRT(srtCues);
     writeCache(key, content);
-    return true;
+    return content;
   })();
 
   inFlight.set(key, job);
   try {
-    const ok = await job;
-    if (!ok) return { subtitles: [] };
-    return { subtitles: [{ id: `subtrans-${key}`, url: `${baseUrl}/files/${key}`, lang: config.targetLang }] };
+    return await job;
   } finally {
     inFlight.delete(key);
   }
 }
 
-// --- Static file serving for cached subtitles ----------------------------
-
-function serveFile(res, key) {
-  const safe = path.basename(key); // no traversal
-  const p = cachePath(safe);
-  if (!fs.existsSync(p)) {
-    sendText(res, 404, 'Not found');
-    return;
+async function serveFile(res, config, type, videoId) {
+  let content;
+  try {
+    content = await ensureTranslated(config, videoId, type);
+  } catch (err) {
+    console.error('Translation failed:', err);
+    return sendText(res, 500, `Translation failed: ${err && err.message || err}`, 'text/plain; charset=utf-8');
   }
-  const data = fs.readFileSync(p);
+  if (content === null) {
+    return sendText(res, 404, 'No source subtitle found for this title.', 'text/plain; charset=utf-8');
+  }
   res.writeHead(200, {
     'Content-Type': 'application/x-subrip; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
-    'Cache-Control': 'public, max-age=31536000, immutable',
+    'Cache-Control': 'no-cache', // content is identical per key, but served fresh in case of a soft-fail retry
   });
-  res.end(data);
+  res.end(content);
 }
 
 // --- Router ---------------------------------------------------------------
@@ -400,8 +429,13 @@ const server = http.createServer(async (req, res) => {
       return sendText(res, 200, configurePage(baseUrl));
     }
 
-    if (parts[0] === 'files' && parts[1]) {
-      return serveFile(res, parts[1]);
+    // files: /files/:segment/:type/:videoId.srt  (segment is "_" when unconfigured)
+    if (parts[0] === 'files' && parts[1] && parts[2] && parts[3]) {
+      const segment = parts[1] === '_' ? '' : parts[1];
+      const config = resolveConfig(segment);
+      const type = parts[2];
+      const videoId = decodeURIComponent(parts[3].replace(/\.srt$/, ''));
+      return serveFile(res, config, type, videoId);
     }
 
     // manifest.json, either unconfigured (env defaults) or /:config/manifest.json
@@ -423,7 +457,7 @@ const server = http.createServer(async (req, res) => {
       const type = rest[1];
       const idFile = decodeURIComponent(rest[2]);
       const videoId = idFile.replace(/\.json$/, '');
-      const result = await handleSubtitles(config, type, videoId, baseUrl);
+      const result = handleSubtitles(config, type, videoId, baseUrl, segment);
       return sendJSON(res, 200, result);
     }
 

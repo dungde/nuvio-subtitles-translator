@@ -14,9 +14,14 @@ any other Stremio subtitle addon — no special Nuvio-only API involved.
 - Translated subtitles are cached to disk, keyed by video + language + model
   (not by API key), so re-watching or a second person on the same VPS never
   re-pays for the same episode.
-- First play of a given episode/movie takes roughly 15–45 seconds while the
-  file translates (depends on length and the LLM's speed); every play after
-  that is instant from cache.
+- The subtitle track shows up in Nuvio's subtitle picker **instantly** —
+  listing it never calls OpenSubtitles or the LLM. Translation only happens
+  the moment you actually select that subtitle track and the player requests
+  the `.srt` file, which is when the ~15–45 second wait (depends on length and
+  the LLM's speed) happens; every play after that is instant from cache.
+  (Earlier versions did the translation while building the subtitle list,
+  which made Nuvio time out and silently drop the addon from the picker —
+  this is why it's now deferred to file-fetch time.)
 
 ## 1. Get your API keys
 
