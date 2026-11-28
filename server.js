@@ -118,7 +118,7 @@ function buildManifest(config, baseUrl) {
 
 // --- HTML configure page -----------------------------------------------
 
-function configurePage(baseUrl) {
+function configurePage(baseUrl, existingConfig = {}) {
   const langOptions = LANGUAGES.map((l) => `<option value="${l.code}">${l.name}</option>`).join('\n');
   return `<!doctype html>
 <html lang="vi">
@@ -182,6 +182,7 @@ function configurePage(baseUrl) {
 <script>
 const BASE_URL = ${JSON.stringify(baseUrl)};
 const PROVIDERS = ${JSON.stringify(PROVIDERS)};
+const EXISTING_CONFIG = ${JSON.stringify(existingConfig).replace(/</g, '\\u003c')};
 const CUSTOM = '__custom__';
 
 const providerSelect = document.getElementById('llmProvider');
@@ -235,11 +236,23 @@ modelSelect && modelSelect.addEventListener('change', () => {
   if (modelSelect.value !== CUSTOM) modelCustom.value = '';
 });
 
+const EXISTING_CONFIG = ${JSON.stringify(existingConfig).replace(/</g, '\\u003c')};
 populateProviders();
 providerSelect.addEventListener('change', onProviderChange);
-providerSelect.value = PROVIDERS[0].baseURL; // DeepSeek by default
+
+const savedProviderIndex = PROVIDERS.findIndex((p) => p.baseURL && p.baseURL === EXISTING_CONFIG.llmBaseURL);
+const providerIndex = savedProviderIndex >= 0 ? savedProviderIndex : PROVIDERS.length - 1;
+providerSelect.selectedIndex = providerIndex;
 onProviderChange();
-populateModels(0, 'deepseek-chat');
+if (providerIndex === PROVIDERS.length - 1) {
+  baseUrlCustom.value = EXISTING_CONFIG.llmBaseURL || '';
+}
+populateModels(providerIndex, EXISTING_CONFIG.llmModel || '');
+document.getElementById('osApiKey').value = EXISTING_CONFIG.osApiKey || '';
+document.getElementById('sourceLang').value = EXISTING_CONFIG.sourceLang || 'en';
+document.getElementById('llmApiKey').value = EXISTING_CONFIG.llmApiKey || '';
+document.getElementById('targetLang').value = EXISTING_CONFIG.targetLang || 'vi';
+document.getElementById('systemPrompt').value = EXISTING_CONFIG.systemPrompt || '';
 
 function resolvedBaseURL() {
   const opt = providerSelect.selectedOptions[0];
@@ -433,8 +446,13 @@ const server = http.createServer(async (req, res) => {
       return res.end();
     }
 
-    if (parts[0] === 'configure') {
-      return sendText(res, 200, configurePage(baseUrl));
+    // Configure page: support both /configure and /:config/configure so
+    // Nuvio can reopen the settings for an already-installed configured URL.
+    if (parts[0] === 'configure' && parts.length === 1) {
+      return sendText(res, 200, configurePage(baseUrl, resolveConfig('')));
+    }
+    if (parts.length === 2 && parts[1] === 'configure') {
+      return sendText(res, 200, configurePage(baseUrl, resolveConfig(parts[0])));
     }
 
     // files: /files/:segment/:type/:videoId.srt  (segment is "_" when unconfigured)
