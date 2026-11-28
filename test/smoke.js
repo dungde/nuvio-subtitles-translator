@@ -52,6 +52,15 @@ assert.ok(vttRoundTrip.includes('NOTE this is a comment'));
 console.log('VTT parse/round-trip: OK');
 
 // --- translator's numbered-response parser (private, re-require module internals via a tiny re-impl check) ---
+const { PROVIDERS } = require('../lib/config');
+const gemini = PROVIDERS.find((provider) => provider.name.startsWith('Google Gemini'));
+assert.ok(gemini, 'Gemini provider should be available');
+assert.strictEqual(gemini.baseURL, 'https://generativelanguage.googleapis.com/v1beta/openai');
+for (const model of ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']) {
+  assert.ok(gemini.models.includes(model), `Gemini model suggestion should include ${model}`);
+}
+console.log('Gemini provider URL and current model suggestions: OK');
+
 const { translateTexts } = require('../lib/translator');
 
 (async () => {
