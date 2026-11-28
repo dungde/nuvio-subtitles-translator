@@ -26,10 +26,26 @@ const { resolveConfig, languageName, LANGUAGES, PROVIDERS } = require('./lib/con
 const { fetchSourceSubtitle } = require('./lib/opensubtitles');
 const { translateTextsDetailed } = require('./lib/translator');
 const { parseSubtitle, extractCueTexts, stringifySRT } = require('./lib/srt');
-const { ensureCacheDir, cacheKeyFor, readCache, writeCache } = require('./lib/cache');
+const {
+  ensureCacheDir,
+  cacheKeyFor,
+  readCache,
+  writeCache,
+  cleanupExpiredCache,
+} = require('./lib/cache');
 
 const PORT = parseInt(process.env.PORT || '7700', 10);
 ensureCacheDir();
+
+// Clean expired entries at startup, then once per day. Cache files are removed
+// only after 90 days without access; reading a cache entry refreshes its age.
+function runCacheCleanup() {
+  const removed = cleanupExpiredCache();
+  if (removed > 0) console.log(`Cache cleanup: removed ${removed} expired entr${removed === 1 ? 'y' : 'ies'}`);
+}
+runCacheCleanup();
+const cacheCleanupTimer = setInterval(runCacheCleanup, 24 * 60 * 60 * 1000);
+cacheCleanupTimer.unref();
 
 // Avoid translating the same episode twice if two requests race in.
 const inFlight = new Map();
@@ -236,7 +252,6 @@ modelSelect && modelSelect.addEventListener('change', () => {
   if (modelSelect.value !== CUSTOM) modelCustom.value = '';
 });
 
-const EXISTING_CONFIG = ${JSON.stringify(existingConfig).replace(/</g, '\\u003c')};
 populateProviders();
 providerSelect.addEventListener('change', onProviderChange);
 
@@ -270,7 +285,7 @@ function resolvedModel() {
 
 function toBase64Url(str) {
   const b64 = btoa(unescape(encodeURIComponent(str)));
-  return b64.replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+  return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 function buildLink() {
@@ -351,6 +366,7 @@ async function ensureTranslated(config, videoId, type) {
     targetLang: config.targetLang,
     sourceLang: config.sourceLang,
     model: config.llmModel,
+    baseURL: config.llmBaseURL,
     systemPrompt: config.systemPrompt,
     format: 'srt',
   });
