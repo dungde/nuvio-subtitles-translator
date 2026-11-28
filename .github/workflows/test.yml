@@ -26,9 +26,18 @@ jobs:
         run: |
           curl --fail --silent --show-error https://opensubtitles-v3.strem.io/manifest.json -o manifest.json
           jq -e '.id == "org.stremio.opensubtitlesv3"' manifest.json
-      - name: Probe real movie and episode subtitle endpoints
+      - name: Search and download real movie and episode subtitles
         run: |
+          set -euo pipefail
           curl --fail --silent --show-error 'https://opensubtitles-v3.strem.io/subtitles/movie/tt0111161.json' -o movie.json
-          jq -e 'type == "object" and has("subtitles") and (.subtitles | type == "array")' movie.json
           curl --fail --silent --show-error 'https://opensubtitles-v3.strem.io/subtitles/series/tt0903747%3A1%3A1.json' -o episode.json
-          jq -e 'type == "object" and has("subtitles") and (.subtitles | type == "array")' episode.json
+          for result in movie.json episode.json; do
+            jq -e '(.subtitles | length > 0) and any(.subtitles[]; (.url | type == "string") and (.lang | type == "string"))' "$result"
+            subtitle_url="$(jq -r '[.subtitles[] | select((.lang == "eng" or .lang == "en") and (.url | type == "string"))][0].url // empty' "$result")"
+            if [ -z "$subtitle_url" ]; then
+              subtitle_url="$(jq -r '.subtitles[0].url' "$result")"
+            fi
+            curl --fail --location --silent --show-error "$subtitle_url" -o /tmp/opensubtitles-v3-sample.srt
+            test -s /tmp/opensubtitles-v3-sample.srt
+            echo "$result: subtitle file downloaded ($(wc -c </tmp/opensubtitles-v3-sample.srt) bytes)"
+          done
