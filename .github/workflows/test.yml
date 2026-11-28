@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/opensubtitles-v3-fallback
+      - improve/subtitle-cache-reliability
   pull_request:
     branches:
       - main
