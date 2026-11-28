@@ -8,6 +8,7 @@ process.env.CACHE_DIR = tempDir;
 
 const {
   cachePath,
+  initializeCacheExpiry,
   readCache,
   writeCache,
   cleanupExpiredCache,
@@ -15,6 +16,24 @@ const {
 } = require('../lib/cache');
 
 try {
+  // Legacy entries had no access-time refresh. Preserve them for 90 days
+  // starting from the first startup of the upgraded version.
+  const legacyKey = 'legacy.srt';
+  writeCache(legacyKey, 'legacy translation');
+  const legacyAt = new Date(Date.now() - 120 * 24 * 60 * 60 * 1000);
+  fs.utimesSync(cachePath(legacyKey), legacyAt, legacyAt);
+  const migrationTime = Date.now();
+  assert.strictEqual(initializeCacheExpiry(migrationTime), true);
+  assert.ok(Math.abs(fs.statSync(cachePath(legacyKey)).mtimeMs - migrationTime) < 2000);
+  assert.strictEqual(cleanupExpiredCache(migrationTime), 0, 'migration must preserve existing cache files');
+
+  // The migration is one-time; later startups must not keep extending old entries.
+  const staleAfterMigration = new Date(migrationTime - CACHE_TTL_MS - 1000);
+  fs.utimesSync(cachePath(legacyKey), staleAfterMigration, staleAfterMigration);
+  assert.strictEqual(initializeCacheExpiry(migrationTime + 1000), false);
+  assert.strictEqual(cleanupExpiredCache(migrationTime + 1000), 1);
+  assert.strictEqual(fs.existsSync(cachePath(legacyKey)), false);
+
   const expiredKey = 'expired.srt';
   writeCache(expiredKey, 'old translation');
   const expiredAt = new Date(Date.now() - CACHE_TTL_MS - 1000);
@@ -37,7 +56,7 @@ try {
   assert.strictEqual(fs.existsSync(cachePath(cleanupExpiredKey)), false);
   assert.strictEqual(fs.existsSync(cachePath(activeKey)), true, 'recently accessed entries must remain');
 
-  console.log('90-day sliding cache expiry and cleanup: OK');
+  console.log('90-day sliding cache expiry, legacy migration, and cleanup: OK');
 } finally {
   fs.rmSync(tempDir, { recursive: true, force: true });
 }
