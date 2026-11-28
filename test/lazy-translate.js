@@ -90,7 +90,7 @@ function get(path) {
   const failedRes = await get(fileUrl);
   assert.strictEqual(failedRes.status, 200);
   assert.ok(failedRes.body.includes('Hello there.'), 'failed translation should preserve source text');
-  assert.strictEqual(llmCalls, 3, 'failed endpoint is retried before falling back');
+  assert.strictEqual(llmCalls, 1, 'permanent 400 errors should not be retried');
   console.log('Failed translation returns safe source fallback: OK');
 
   // 3) The next request retries the LLM instead of reading a poisoned cache.
@@ -99,14 +99,14 @@ function get(path) {
   assert.strictEqual(fileRes.status, 200);
   assert.ok(fileRes.body.includes('[VI] Hello there.'), 'retry should return translated text');
   assert.strictEqual(v3Calls, 2, 'uncached retry re-fetches source subtitle');
-  assert.strictEqual(llmCalls, 4, 'uncached retry calls the LLM again');
+  assert.strictEqual(llmCalls, 2, 'uncached retry calls the LLM again');
   console.log('Failed translation is not cached and the next request retries: OK');
 
   // 4) A successful translation is cached normally.
   const fileRes2 = await get(fileUrl);
   assert.strictEqual(fileRes2.status, 200);
   assert.strictEqual(v3Calls, 2, 'successful result should be served from cache');
-  assert.strictEqual(llmCalls, 4, 'successful result should not be translated again');
+  assert.strictEqual(llmCalls, 2, 'successful result should not be translated again');
   console.log('Successful translation is cached: OK');
 
   global.fetch = originalFetch;
