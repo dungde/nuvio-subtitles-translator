@@ -27,12 +27,20 @@ const { fetchSourceSubtitle } = require('./lib/opensubtitles');
 const { translateTexts } = require('./lib/translator');
 const { parseSubtitle, extractCueTexts, stringifySRT } = require('./lib/srt');
 const { ensureCacheDir, cacheKeyFor, readCache, writeCache } = require('./lib/cache');
+const { createLimiter } = require('./lib/queue');
 
 const PORT = parseInt(process.env.PORT || '7700', 10);
 ensureCacheDir();
 
 // Avoid translating the same episode twice if two requests race in.
 const inFlight = new Map();
+
+// Caps how many DIFFERENT episodes can be searching OpenSubtitles / calling
+// the LLM at the same time. Extra requests queue in arrival order (FIFO)
+// instead of all firing at once and tripping rate limits. Override with
+// TRANSLATE_CONCURRENCY in .env if your VPS and LLM quota can take more.
+const TRANSLATE_CONCURRENCY = parseInt(process.env.TRANSLATE_CONCURRENCY || '2', 10);
+const translateLimiter = createLimiter(TRANSLATE_CONCURRENCY);
 
 function getBaseUrl(req) {
   if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, '');
@@ -351,7 +359,11 @@ async function ensureTranslated(config, videoId, type) {
 
   if (inFlight.has(key)) return inFlight.get(key);
 
-  const job = (async () => {
+  // Everything that actually hits the network (OpenSubtitles + the LLM)
+  // runs through the FIFO limiter, so only TRANSLATE_CONCURRENCY episodes
+  // are ever in flight across ALL requests at once; extras queue in the
+  // order they arrived rather than firing all at once.
+  const job = translateLimiter(async () => {
     const source = await fetchSourceSubtitle({
       apiKey: config.osApiKey,
       videoId,
@@ -379,7 +391,7 @@ async function ensureTranslated(config, videoId, type) {
     const content = stringifySRT(srtCues);
     writeCache(key, content);
     return content;
-  })();
+  });
 
   inFlight.set(key, job);
   try {

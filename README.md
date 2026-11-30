@@ -143,14 +143,25 @@ their language/model match, but never see each other's keys.
   not parsed in this version — see "Possible extensions" below.
 - **Series episodes**: Nuvio/Stremio pass the id as `tt<imdbId>:<season>:<episode>`;
   this is handled automatically.
-- **No subtitle found**: the addon returns an empty subtitle list rather
-  than erroring — Nuvio just shows no track from this addon for that title.
-- **Rate limits**: OpenSubtitles free accounts have a daily download quota;
-  your LLM provider has its own token/requests-per-minute limits. If
-  translation fails outright, that title's lines fall back to the original
-  (untranslated) text rather than breaking the file (a "soft fail" per
-  line/batch, mirroring how the original subtitle-translator project
-  handles unreliable responses).
+- **No subtitle found**: the subtitle track still shows up in the picker
+  (see "lazy translation" above); if OpenSubtitles genuinely has nothing for
+  that title/episode, selecting it just returns a 404 for the `.srt` file
+  instead of showing a translated track.
+- **Rate limits & concurrency**: OpenSubtitles free accounts have a daily
+  download quota; your LLM provider has its own token/requests-per-minute
+  limits. Translating several different episodes at once (binge-watching,
+  Nuvio preloading next-episode subtitles, several people on the same VPS)
+  used to be able to trip these limits all at once. The addon now runs all
+  translation jobs through a server-wide FIFO queue — only
+  `TRANSLATE_CONCURRENCY` (default **2**) episodes are ever searching/
+  translating at the same time; everything else waits its turn in the order
+  it arrived rather than firing all at once. Raise it in `.env` if your LLM
+  plan can take more in parallel, or drop it to `1` if you're on a very
+  limited free quota. On top of that, if a translation call to the LLM
+  still fails outright (e.g. a transient rate limit even within the queue),
+  that batch's lines fall back to the original (untranslated) text rather
+  than breaking the file (a "soft fail" per line/batch, mirroring how the
+  original subtitle-translator project handles unreliable responses).
 
 ## 5. Possible extensions (not built here)
 
@@ -164,16 +175,21 @@ their language/model match, but never see each other's keys.
 ## Project layout
 
 ```
-server.js              HTTP server + Stremio/Nuvio addon routes
-lib/config.js           per-install config encode/decode + language list
-lib/opensubtitles.js     OpenSubtitles V3 first, REST v1 fallback
-lib/translator.js        batched LLM translation with context + soft-fail
-lib/srt.js               SRT/VTT parsing, cue-text extraction, re-serialization
-lib/cache.js             disk cache for translated subtitles
-test/smoke.js            offline tests for the parser + translator (no network)\ntest/opensubtitles-v3.js  offline tests for V3 preference + API fallback
+server.js                  HTTP server + Stremio/Nuvio addon routes
+lib/config.js               per-install config encode/decode + language/provider lists
+lib/opensubtitles.js         OpenSubtitles V3 first, REST v1 fallback
+lib/translator.js            batched LLM translation with context + soft-fail
+lib/srt.js                   SRT/VTT parsing, cue-text extraction, re-serialization
+lib/cache.js                  disk cache for translated subtitles
+lib/queue.js                  FIFO concurrency limiter (caps simultaneous episode translations)
+test/smoke.js                offline tests for the parser + translator (no network)
+test/opensubtitles-v3.js      offline tests for V3 preference + API fallback
+test/queue.js                 unit tests for the FIFO limiter (order, cap, failure isolation)
+test/lazy-translate.js        end-to-end: subtitle list is instant, translation happens on file fetch
+test/concurrent-episodes.js   end-to-end: many episodes requested at once stay capped + FIFO, no spurious 404s
 ```
 
-Run all offline tests after editing: `npm test`.
+Run all offline tests after editing: `npm test` (or run any single `test/*.js` file directly with `node`).
 
 
 ## Subtitle source order
